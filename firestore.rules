@@ -1,0 +1,122 @@
+rules_version = '2';
+
+// Sakura Toshokan - strict security rules (Wednesday version)
+//  - books: every logged-in user can read. Only an admin can add, edit or delete a book.
+//  - a normal user can only change a book's availableCopies by exactly 1, and only
+//    together with their own loan record (borrow = -1, return = +1).
+//  - loans: a user can only read and write their own loans. Nobody can delete a loan.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // The admin role is a custom claim, set only by tools/set-admin.js (server side).
+    function isAdmin() {
+      return signedIn() && request.auth.token.admin == true;
+    }
+
+    function bookPath(bookId) {
+      return /databases/$(database)/documents/books/$(bookId);
+    }
+
+    function loanPath(loanId) {
+      return /databases/$(database)/documents/loans/$(loanId);
+    }
+
+    function validBook(b) {
+      return b.keys().hasOnly(['title', 'author', 'group', 'tag', 'totalCopies', 'availableCopies'])
+        && b.keys().hasAll(['title', 'author', 'group', 'totalCopies', 'availableCopies'])
+        && b.title is string && b.title.size() > 0 && b.title.size() <= 150
+        && b.author is string && b.author.size() > 0 && b.author.size() <= 100
+        && b.group in ['dahl', 'rowling', 'christie', 'japan', 'wisdom', 'other']
+        && (!('tag' in b) || (b.tag is string && b.tag.size() <= 30))
+        && b.totalCopies is int && b.totalCopies >= 0 && b.totalCopies <= 100
+        && b.availableCopies is int && b.availableCopies >= 0
+        && b.availableCopies <= b.totalCopies;
+    }
+
+    // A normal user changes only availableCopies.
+    function onlyAvailableChanges() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['availableCopies']);
+    }
+
+    // Borrow: -1 copy, and the user's loan becomes "active" in the same write.
+    function isBorrow(bookId) {
+      let loanId = request.auth.uid + '_' + bookId;
+      return onlyAvailableChanges()
+        && request.resource.data.availableCopies == resource.data.availableCopies - 1
+        && request.resource.data.availableCopies >= 0
+        && (!exists(loanPath(loanId)) || get(loanPath(loanId)).data.status == 'returned')
+        && getAfter(loanPath(loanId)).data.status == 'active';
+    }
+
+    // Return: +1 copy, and the user's active loan becomes "returned" in the same write.
+    function isReturn(bookId) {
+      let loanId = request.auth.uid + '_' + bookId;
+      return onlyAvailableChanges()
+        && request.resource.data.availableCopies == resource.data.availableCopies + 1
+        && request.resource.data.availableCopies <= resource.data.totalCopies
+        && exists(loanPath(loanId))
+        && get(loanPath(loanId)).data.status == 'active'
+        && getAfter(loanPath(loanId)).data.status == 'returned';
+    }
+
+    match /books/{bookId} {
+      allow read: if signedIn();
+      allow create: if isAdmin() && validBook(request.resource.data);
+      allow update: if (isAdmin() && validBook(request.resource.data))
+                    || (signedIn() && (isBorrow(bookId) || isReturn(bookId)));
+      allow delete: if isAdmin();
+    }
+
+    // Loan id is always "<userId>_<bookId>", so one record per user and book.
+    match /loans/{loanId} {
+      // "resource == null" lets a user check whether THEIR OWN loan exists yet (needed before the first borrow).
+      allow read: if signedIn() && (
+        (resource == null && loanId.matches(request.auth.uid + '_.*'))
+        || (resource != null && (resource.data.userId == request.auth.uid || isAdmin()))
+      );
+
+      // First time this user borrows this book.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['userId', 'bookId', 'title', 'status', 'borrowedAt', 'returnedAt'])
+        && request.resource.data.userId == request.auth.uid
+        && loanId == request.auth.uid + '_' + request.resource.data.bookId
+        && request.resource.data.status == 'active'
+        && request.resource.data.borrowedAt == request.time
+        && request.resource.data.returnedAt == null
+        && request.resource.data.title == get(bookPath(request.resource.data.bookId)).data.title
+        && getAfter(bookPath(request.resource.data.bookId)).data.availableCopies
+             == get(bookPath(request.resource.data.bookId)).data.availableCopies - 1;
+
+      allow update: if signedIn() && resource.data.userId == request.auth.uid && (
+        // Return the book.
+        (resource.data.status == 'active'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'returnedAt'])
+          && request.resource.data.status == 'returned'
+          && request.resource.data.returnedAt == request.time
+          && getAfter(bookPath(resource.data.bookId)).data.availableCopies
+               == get(bookPath(resource.data.bookId)).data.availableCopies + 1)
+        ||
+        // Borrow the same book again.
+        (resource.data.status == 'returned'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'borrowedAt', 'returnedAt', 'title'])
+          && request.resource.data.status == 'active'
+          && request.resource.data.borrowedAt == request.time
+          && request.resource.data.returnedAt == null
+          && request.resource.data.title == get(bookPath(resource.data.bookId)).data.title
+          && getAfter(bookPath(resource.data.bookId)).data.availableCopies
+               == get(bookPath(resource.data.bookId)).data.availableCopies - 1)
+      );
+
+      allow delete: if false;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
