@@ -1,0 +1,31 @@
+# Runs the 28 security tests on GitHub's computers every time code is pushed.
+name: Security tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Java (the Firestore emulator needs it)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install test packages
+        run: npm install
+
+      - name: Run the Firestore security rules tests
+        run: npx --yes firebase-tools@13 emulators:exec --only firestore --project demo-sakura-test "npm test"
