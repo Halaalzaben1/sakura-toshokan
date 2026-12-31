@@ -1,0 +1,13 @@
+{
+  "name": "gateway",
+  "main": "src/index.js",
+  "compatibility_date": "2025-09-01",
+  "observability": { "enabled": true },
+  "kv_namespaces": [
+    { "binding": "RATE_LIMIT", "id": "e0d17ecbc3824c4d96c717f5a7aecb46" }
+  ],
+  "vars": {
+    "FIREBASE_PROJECT_ID": "sakura-toshokan",
+    "ALLOWED_ORIGINS": "https://sakura-toshokan.web.app,https://sakura-toshokan.firebaseapp.com,http://localhost:5000"
+  }
+}

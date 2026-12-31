@@ -1,6 +1,7 @@
-// Sakura Toshokan - Wednesday version:
-// landing page, log in / sign up, books by author, borrow and return (safe transactions),
-// borrowing history, and an admin role that can add, edit and delete books.
+// Sakura Toshokan - Friday version:
+// landing page, log in / sign up, books by author, borrowing history, and an admin role.
+// Borrow and return now go through the Cloudflare Worker gateway (login check, input check,
+// rate limit, logging). The Worker uses the user's own token, so the Firestore rules still decide.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
 import {
   getAuth, onAuthStateChanged, createUserWithEmailAndPassword,
@@ -12,6 +13,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
 import { firebaseConfig } from "./firebase-config.js";
+import { GATEWAY_URL } from "./gateway-config.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -78,6 +80,7 @@ function say(el, text, ok = false) {
 }
 
 function friendlyError(err) {
+  if (err.code === "gateway") return err.message;
   switch (err.code) {
     case "auth/email-already-in-use": return "That email already has an account. Try Log in.";
     case "auth/weak-password": return "Password must be at least 6 characters.";
@@ -227,7 +230,7 @@ function drawBooks() {
     if (mine.has(b.id)) {
       btns.append(miniButton("Return", "ghost", () => returnBook(b), busy));
     } else {
-      btns.append(miniButton("Borrow", "", () => borrowBook(b), busy));   // stays clickable: the database refuses when no copies are left
+      btns.append(miniButton("Borrow", "", () => borrowBook(b), busy || b.availableCopies < 1));
     }
     if (isAdmin) {
       btns.append(miniButton("Edit", "ghost", () => startEdit(b), busy));
@@ -316,38 +319,31 @@ async function runAction(fn, okText) {   // returns true if it worked
   return worked;
 }
 
-function borrowBook(book) {
-  const uid = auth.currentUser.uid;
-  const bookRef = doc(db, "books", book.id);
-  const loanRef = doc(db, "loans", uid + "_" + book.id);
-  return runAction(() => runTransaction(db, async (tx) => {
-    const bookSnap = await tx.get(bookRef);
-    if (!bookSnap.exists()) throw appError("app/book-missing");
-    const b = bookSnap.data();
-    if (b.availableCopies < 1) throw appError("app/no-copies");
-    const loanSnap = await tx.get(loanRef);
-    if (loanSnap.exists() && loanSnap.data().status === "active") throw appError("app/already-borrowed");
-    tx.update(bookRef, { availableCopies: b.availableCopies - 1 });
-    tx.set(loanRef, {
-      userId: uid, bookId: book.id, title: b.title, status: "active",
-      borrowedAt: serverTimestamp(), returnedAt: null
+// Talks to the Cloudflare Worker. It checks the login, the request and the rate limit,
+// then does the borrow/return in Firestore with this user's own token.
+async function callGateway(action, bookId) {
+  const token = await auth.currentUser.getIdToken();
+  let res;
+  try {
+    res = await fetch(GATEWAY_URL.replace(/\/+$/, "") + "/" + action, {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ bookId })
     });
-  }), "Borrowed: " + book.title);
+  } catch (e) {
+    throw { code: "gateway", message: "Cannot reach the gateway. Check your internet and try again." };
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw { code: "gateway", message: data.error || ("Gateway error " + res.status) };
+  return data;
+}
+
+function borrowBook(book) {
+  return runAction(() => callGateway("borrow", book.id), "Borrowed: " + book.title);
 }
 
 function returnBook(book) {
-  const uid = auth.currentUser.uid;
-  const bookRef = doc(db, "books", book.id);
-  const loanRef = doc(db, "loans", uid + "_" + book.id);
-  return runAction(() => runTransaction(db, async (tx) => {
-    const bookSnap = await tx.get(bookRef);
-    if (!bookSnap.exists()) throw appError("app/book-missing");
-    const loanSnap = await tx.get(loanRef);
-    if (!loanSnap.exists() || loanSnap.data().status !== "active") throw appError("app/not-borrowed");
-    const b = bookSnap.data();
-    tx.update(bookRef, { availableCopies: b.availableCopies + 1 });
-    tx.update(loanRef, { status: "returned", returnedAt: serverTimestamp() });
-  }), "Returned: " + book.title);
+  return runAction(() => callGateway("return", book.id), "Returned: " + book.title);
 }
 
 // ----- Admin: add, edit, delete -----
@@ -439,6 +435,9 @@ onAuthStateChanged(auth, async (user) => {
     userBar.hidden = false;
     $("admin-form").hidden = !isAdmin;
     $("admin-badge").hidden = !isAdmin;
+    $("admin-badge").style.cursor = "pointer";
+    $("admin-badge").title = "Open the admin page";
+    $("admin-badge").onclick = () => { location.href = "admin.html"; };
     $("user-email").textContent = user.email;
     $("password").value = "";
     showTab("lib");

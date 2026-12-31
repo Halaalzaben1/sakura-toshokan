@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sakura Toshokan - Admin</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@500;700&family=Zen+Maru+Gothic:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .admin-grid { display: grid; gap: 18px; }
+    table.log { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    table.log th, table.log td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(0,0,0,.08); vertical-align: top; }
+    table.log th { font-weight: 700; color: #6b5560; }
+    .code { font-weight: 700; }
+    .code.ok { color: #2f7d4f; }
+    .code.bad { color: #b8375e; }
+    .tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+    .results { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+    .results span { padding: 4px 9px; border-radius: 12px; font-weight: 700; font-size: .9rem; background: #e5f3ea; color: #2f7d4f; }
+    .results span.bad { background: #fbe2e8; color: #b8375e; }
+    .box { max-height: 340px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="jp">桜図書館</span><span class="en">Sakura Toshokan - Admin</span></div>
+    <div id="user-bar">
+      <span id="who"></span>
+      <a class="pill ghost" href="index.html">Back to the library</a>
+    </div>
+  </header>
+
+  <main>
+    <section id="gate" class="card wide">
+      <h2>Admin page</h2>
+      <p id="gate-msg" class="message" role="alert">Checking your login...</p>
+    </section>
+
+    <div id="admin" class="admin-grid" hidden>
+      <section class="card wide">
+        <h2>Gateway tests <small>Cloudflare Worker</small></h2>
+        <p class="book-author">The Worker allows 10 borrow or return requests per user per minute. Pick a book, then run the tests.</p>
+        <div class="tools">
+          <select id="test-book" aria-label="Book for the test"></select>
+          <button id="flood-btn" class="pill" type="button">Send 20 requests (flood test)</button>
+          <button id="bad-btn" class="pill ghost" type="button">Send invalid request</button>
+        </div>
+        <div id="results" class="results" aria-live="polite"></div>
+        <p id="test-msg" class="message" role="status"></p>
+      </section>
+
+      <section class="card wide">
+        <h2>Gateway activity <small>latest requests, refreshes every 4 seconds</small></h2>
+        <div class="box">
+          <table class="log">
+            <thead><tr><th>Time</th><th>Action</th><th>User</th><th>Result</th><th>Reason</th></tr></thead>
+            <tbody id="activity"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card wide">
+        <h2>Live borrowing <small>updates the moment someone borrows or returns</small></h2>
+        <div class="box">
+          <table class="log">
+            <thead><tr><th>Book</th><th>User</th><th>Status</th><th>Borrowed</th><th>Returned</th></tr></thead>
+            <tbody id="loans"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="admin.js"></script>
+</body>
+</html>
