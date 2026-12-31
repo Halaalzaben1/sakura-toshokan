@@ -5,7 +5,7 @@
   "description": "Sakura Toshokan library system: Firebase Hosting, Auth and Firestore",
   "type": "module",
   "scripts": {
-    "test": "node --test --test-reporter=spec test/"
+    "test": "node --test --test-reporter=spec"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^4.0.1",
