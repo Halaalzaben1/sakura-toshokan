@@ -155,6 +155,10 @@ function mapFsFailure(status, data, step) {
   return new FsError(502, "Database error " + status + (msg ? ": " + msg.slice(0, 120) : ""), detail);
 }
 
+// Borrow / return without a Firestore "transaction" call (a user's login token may not start one over REST).
+// Instead: read the book and the loan, then save both changes in ONE commit that only succeeds if neither
+// document has changed since we read it (an "updateTime" precondition). If someone else got there first,
+// the commit is refused and we read again. The effect is the same as a transaction: no lost updates.
 async function runTransfer(env, token, uid, bookId, action) {
   const { root, call } = fsApi(env, token);
   const bookPath = "/books/" + bookId;
@@ -162,27 +166,21 @@ async function runTransfer(env, token, uid, bookId, action) {
   const loanPath = "/loans/" + loanId;
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    const begin = await call(":beginTransaction", {
-      method: "POST", body: JSON.stringify({ options: { readWrite: {} } })
-    });
-    if (begin.status !== 200) throw mapFsFailure(begin.status, begin.data, "begin transaction");
-    const tx = begin.data.transaction;
-    const q = "?transaction=" + encodeURIComponent(tx);
-
-    const bookRes = await call(bookPath + q);
+    const bookRes = await call(bookPath);
     if (bookRes.status === 404) throw new FsError(404, "That book no longer exists");
     if (bookRes.status !== 200) throw mapFsFailure(bookRes.status, bookRes.data, "read book");
     const bookFields = bookRes.data.fields || {};
     const available = intOf(bookFields.availableCopies);
     const title = strOf(bookFields.title);
 
-    const loanRes = await call(loanPath + q);
+    const loanRes = await call(loanPath);
     if (loanRes.status !== 200 && loanRes.status !== 404) throw mapFsFailure(loanRes.status, loanRes.data, "read loan");
     const loanExists = loanRes.status === 200;
     const loanStatus = loanExists ? strOf((loanRes.data.fields || {}).status) : "";
 
     const bookName = root + bookPath;
     const loanName = root + loanPath;
+    const bookPrecondition = { updateTime: bookRes.data.updateTime };
     let writes;
     let newAvailable;
 
@@ -193,7 +191,7 @@ async function runTransfer(env, token, uid, bookId, action) {
       const bookWrite = {
         update: { name: bookName, fields: { availableCopies: { integerValue: String(newAvailable) } } },
         updateMask: { fieldPaths: ["availableCopies"] },
-        currentDocument: { exists: true }
+        currentDocument: bookPrecondition
       };
       const loanWrite = loanExists
         ? {   // borrowing the same book again
@@ -201,7 +199,7 @@ async function runTransfer(env, token, uid, bookId, action) {
               status: { stringValue: "active" }, returnedAt: { nullValue: null }, title: { stringValue: title } } },
             updateMask: { fieldPaths: ["status", "returnedAt", "title"] },
             updateTransforms: [{ fieldPath: "borrowedAt", setToServerValue: "REQUEST_TIME" }],
-            currentDocument: { exists: true }
+            currentDocument: { updateTime: loanRes.data.updateTime }
           }
         : {   // first time
             update: { name: loanName, fields: {
@@ -218,20 +216,22 @@ async function runTransfer(env, token, uid, bookId, action) {
         {
           update: { name: bookName, fields: { availableCopies: { integerValue: String(newAvailable) } } },
           updateMask: { fieldPaths: ["availableCopies"] },
-          currentDocument: { exists: true }
+          currentDocument: bookPrecondition
         },
         {
           update: { name: loanName, fields: { status: { stringValue: "returned" } } },
           updateMask: { fieldPaths: ["status"] },
           updateTransforms: [{ fieldPath: "returnedAt", setToServerValue: "REQUEST_TIME" }],
-          currentDocument: { exists: true }
+          currentDocument: { updateTime: loanRes.data.updateTime }
         }
       ];
     }
 
-    const commit = await call(":commit", { method: "POST", body: JSON.stringify({ writes, transaction: tx }) });
+    const commit = await call(":commit", { method: "POST", body: JSON.stringify({ writes }) });
     if (commit.status === 200) return { availableCopies: newAvailable, title };
-    if (commit.status === 409 && attempt < 2) continue;   // someone else changed the book: try again
+    const code = commit.data && commit.data.error && commit.data.error.status;
+    const changedMeanwhile = commit.status === 409 || code === "FAILED_PRECONDITION" || code === "ABORTED" || code === "ALREADY_EXISTS";
+    if (changedMeanwhile && attempt < 2) continue;   // someone else changed it first: read again
     throw mapFsFailure(commit.status, commit.data, "save " + action);
   }
   throw new FsError(409, "The book was busy. Please try again");

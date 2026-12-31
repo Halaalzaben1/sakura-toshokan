@@ -45,27 +45,35 @@ before(async () => {
     const auth = init.headers && init.headers.Authorization;
     if (db.denyAll) return new Response(JSON.stringify({ error: { message: "PERMISSION_DENIED" } }), { status: 403 });
     const rest = url.split("/documents")[1];
-    if (rest.startsWith(":beginTransaction")) return new Response(JSON.stringify({ transaction: "tx" + (++nextTx) }), { status: 200 });
+    if (rest.startsWith(":beginTransaction")) return new Response(JSON.stringify({ error: { message: "Missing or insufficient permissions." } }), { status: 403 });  // like the real thing
     if (rest.startsWith(":commit")) {
       const body = JSON.parse(init.body);
       db.commits.push(body);
-      if (db.abortOnce) { db.abortOnce = false; return new Response("{}", { status: 409 }); }
+      if (db.abortOnce) { db.abortOnce = false; return new Response(JSON.stringify({ error: { status: "ABORTED" } }), { status: 409 }); }
+      if (db.changeBeforeCommit) { const f = db.changeBeforeCommit; db.changeBeforeCommit = null; f(); }
+      // check every precondition first, then apply all writes (all or nothing)
       for (const w of body.writes) {
         const id = w.update.name.split("/documents/")[1];
         const cur = db.docs[id];
-        if (w.currentDocument.exists === true && !cur) return new Response("{}", { status: 404 });
-        if (w.currentDocument.exists === false && cur) return new Response("{}", { status: 409 });
-        const fields = { ...(cur || {}) };
+        const pre = w.currentDocument || {};
+        if (pre.exists === true && !cur) return new Response("{}", { status: 404 });
+        if (pre.exists === false && cur) return new Response(JSON.stringify({ error: { status: "ALREADY_EXISTS" } }), { status: 409 });
+        if (pre.updateTime && (!cur || db.times[id] !== pre.updateTime)) return new Response(JSON.stringify({ error: { status: "FAILED_PRECONDITION" } }), { status: 400 });
+      }
+      for (const w of body.writes) {
+        const id = w.update.name.split("/documents/")[1];
+        const fields = { ...(db.docs[id] || {}) };
         for (const [k, v] of Object.entries(w.update.fields)) fields[k] = v;
         for (const t of w.updateTransforms || []) fields[t.fieldPath] = { timestampValue: "2026-01-01T00:00:00Z" };
         db.docs[id] = fields;
+        db.times[id] = "t" + (++db.clock);
       }
       return new Response("{}", { status: 200 });
     }
     const id = decodeURIComponent(rest.slice(1).split("?")[0]);
     db.reads.push({ id, auth });
     if (!db.docs[id]) return new Response(JSON.stringify({ error: { message: "not found" } }), { status: 404 });
-    return new Response(JSON.stringify({ name: id, fields: db.docs[id] }), { status: 200 });
+    return new Response(JSON.stringify({ name: id, fields: db.docs[id], updateTime: db.times[id] }), { status: 200 });
   };
 });
 
@@ -73,7 +81,7 @@ beforeEach(() => {
   kv = fakeKV(); nextTx = 0;
   db = { docs: { "books/b1": { title: { stringValue: "Kappa" }, availableCopies: { integerValue: "2" }, totalCopies: { integerValue: "2" } },
                  "books/b0": { title: { stringValue: "Empty" }, availableCopies: { integerValue: "0" }, totalCopies: { integerValue: "1" } } },
-         commits: [], reads: [] };
+         commits: [], reads: [], times: { "books/b1": "t1", "books/b0": "t2" }, clock: 2 };
 });
 
 async function call(method, path, { token, body, headers = {}, raw } = {}) {
@@ -169,7 +177,7 @@ test("a refusal from Firestore says which step failed", async () => {
   db.denyAll = true;
   const r = await call("POST", "/borrow", { token: await makeToken(), body: { bookId: "b1" } });
   assert.equal(r.status, 403);
-  assert.match(r.body.detail, /begin transaction: 403/);
+  assert.match(r.body.detail, /read book: 403/);
 });
 
 test("a busy transaction is retried", async () => {
@@ -177,6 +185,32 @@ test("a busy transaction is retried", async () => {
   db.abortOnce = true;
   assert.equal((await call("POST", "/borrow", { token, body: { bookId: "b1" } })).status, 200);
   assert.equal(db.commits.length, 2);
+});
+
+test("if someone else changes the book between our read and our save, we read again and stay correct", async () => {
+  const token = await makeToken();
+  db.changeBeforeCommit = () => {            // another reader takes one copy at exactly the wrong moment
+    db.docs["books/b1"].availableCopies = { integerValue: "1" };
+    db.times["books/b1"] = "t99";
+  };
+  const r = await call("POST", "/borrow", { token, body: { bookId: "b1" } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.availableCopies, 0);                      // 1 left after the other person, minus ours
+  assert.equal(db.docs["books/b1"].availableCopies.integerValue, "0");
+  assert.equal(db.commits.length, 2);                           // first commit refused, second accepted
+});
+
+test("last copy race: the second person is told there is no copy", async () => {
+  db.docs["books/b1"].availableCopies = { integerValue: "1" };
+  const token = await makeToken();
+  db.changeBeforeCommit = () => {            // someone else takes the last copy first
+    db.docs["books/b1"].availableCopies = { integerValue: "0" };
+    db.times["books/b1"] = "t99";
+  };
+  const r = await call("POST", "/borrow", { token, body: { bookId: "b1" } });
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /no copies/);
+  assert.equal(db.docs["loans/user1234abcd_b1"], undefined);    // no loan was created
 });
 
 test("flood: 10 get through, the rest get 429 with Retry-After", async () => {
