@@ -16,7 +16,7 @@ const JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken
 const LIMIT = 10;          // requests per user ...
 const WINDOW_SECONDS = 60; // ... per minute
 const MAX_BODY_BYTES = 200;
-const BOOK_ID = /^[A-Za-z0-9]{1,64}$/;
+const BOOK_ID = /^[A-Za-z0-9_-]{1,100}$/;   // Firestore ids made by the site: letters, digits, - and _
 
 // ---------- small helpers ----------
 const enc = new TextEncoder();
@@ -122,7 +122,7 @@ async function logEvent(env, ev) {
 
 // ---------- Firestore (REST, with the user's own token) ----------
 class FsError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, detail = "") { super(message); this.status = status; this.detail = detail; }
 }
 
 function fsApi(env, token) {
@@ -145,13 +145,14 @@ function fsApi(env, token) {
 const intOf = (f) => parseInt(f && f.integerValue !== undefined ? f.integerValue : "0", 10);
 const strOf = (f) => (f && f.stringValue) || "";
 
-function mapFsFailure(status, data) {
+function mapFsFailure(status, data, step) {
   const msg = data && data.error && data.error.message ? data.error.message : "";
-  if (status === 403) return new FsError(403, "Not allowed by the security rules");
-  if (status === 401) return new FsError(401, "Login expired. Please log in again");
-  if (status === 404) return new FsError(404, "That book no longer exists");
-  if (status === 429) return new FsError(503, "The database is busy. Try again in a moment");
-  return new FsError(502, "Database error " + status + (msg ? ": " + msg.slice(0, 120) : ""));
+  const detail = (step + ": " + status + (msg ? " " + msg : "")).slice(0, 160);   // for the logs and the admin page
+  if (status === 403) return new FsError(403, "Not allowed by the security rules", detail);
+  if (status === 401) return new FsError(401, "Login expired. Please log in again", detail);
+  if (status === 404) return new FsError(404, "That book no longer exists", detail);
+  if (status === 429) return new FsError(503, "The database is busy. Try again in a moment", detail);
+  return new FsError(502, "Database error " + status + (msg ? ": " + msg.slice(0, 120) : ""), detail);
 }
 
 async function runTransfer(env, token, uid, bookId, action) {
@@ -164,19 +165,19 @@ async function runTransfer(env, token, uid, bookId, action) {
     const begin = await call(":beginTransaction", {
       method: "POST", body: JSON.stringify({ options: { readWrite: {} } })
     });
-    if (begin.status !== 200) throw mapFsFailure(begin.status, begin.data);
+    if (begin.status !== 200) throw mapFsFailure(begin.status, begin.data, "begin transaction");
     const tx = begin.data.transaction;
     const q = "?transaction=" + encodeURIComponent(tx);
 
     const bookRes = await call(bookPath + q);
     if (bookRes.status === 404) throw new FsError(404, "That book no longer exists");
-    if (bookRes.status !== 200) throw mapFsFailure(bookRes.status, bookRes.data);
+    if (bookRes.status !== 200) throw mapFsFailure(bookRes.status, bookRes.data, "read book");
     const bookFields = bookRes.data.fields || {};
     const available = intOf(bookFields.availableCopies);
     const title = strOf(bookFields.title);
 
     const loanRes = await call(loanPath + q);
-    if (loanRes.status !== 200 && loanRes.status !== 404) throw mapFsFailure(loanRes.status, loanRes.data);
+    if (loanRes.status !== 200 && loanRes.status !== 404) throw mapFsFailure(loanRes.status, loanRes.data, "read loan");
     const loanExists = loanRes.status === 200;
     const loanStatus = loanExists ? strOf((loanRes.data.fields || {}).status) : "";
 
@@ -231,7 +232,7 @@ async function runTransfer(env, token, uid, bookId, action) {
     const commit = await call(":commit", { method: "POST", body: JSON.stringify({ writes, transaction: tx }) });
     if (commit.status === 200) return { availableCopies: newAvailable, title };
     if (commit.status === 409 && attempt < 2) continue;   // someone else changed the book: try again
-    throw mapFsFailure(commit.status, commit.data);
+    throw mapFsFailure(commit.status, commit.data, "save " + action);
   }
   throw new FsError(409, "The book was busy. Please try again");
 }
@@ -332,8 +333,9 @@ export default {
     } catch (e) {
       const status = e instanceof FsError ? e.status : 502;
       const message = e instanceof FsError ? e.message : "Gateway error";
-      await logEvent(env, { action, user: who, bookId, status, reason: message });
-      return json(request, env, status, { error: message });
+      const detail = e instanceof FsError ? e.detail : String(e && e.message || e).slice(0, 160);
+      await logEvent(env, { action, user: who, bookId, status, reason: detail || message });
+      return json(request, env, status, { error: message, detail });
     }
   }
 };

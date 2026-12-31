@@ -108,12 +108,13 @@ test("no token, garbage token, wrong key, expired, wrong project -> 401", async 
 
 test("invalid bodies -> 400", async () => {
   const token = await makeToken();
-  for (const body of [{}, { bookId: 5 }, { bookId: "../x" }, { bookId: "a b" }, { bookId: "b1", extra: 1 }, [], "x"]) {
+  for (const body of [{}, { bookId: 5 }, { bookId: "../x" }, { bookId: "a b" }, { bookId: "a/b" }, { bookId: ".." }, { bookId: "b1", extra: 1 }, [], "x"]) {
     assert.equal((await call("POST", "/borrow", { token, body })).status, 400, JSON.stringify(body));
   }
   assert.equal((await call("POST", "/borrow", { token, raw: "{not json" })).status, 400);
   assert.equal((await call("POST", "/borrow", { token, body: { bookId: "b1" }, headers: { "Content-Type": "text/plain" } })).status, 400);
   assert.equal((await call("POST", "/borrow", { token, raw: JSON.stringify({ bookId: "a".repeat(300) }) })).status, 400);
+  assert.equal((await call("POST", "/borrow", { token, raw: JSON.stringify({ bookId: "a".repeat(150) }) })).status, 400);
   assert.equal(db.commits.length, 0);
 });
 
@@ -153,6 +154,22 @@ test("no copies -> 409, missing book -> 404, database refusal -> 403", async () 
   const r = await call("POST", "/borrow", { token, body: { bookId: "b1" } });
   assert.equal(r.status, 403);
   assert.match(r.body.error, /security rules/);
+});
+
+test("books made by the sample button have ids with hyphens and still work", async () => {
+  db.docs["books/the-bfg"] = { title: { stringValue: "The BFG" }, availableCopies: { integerValue: "3" }, totalCopies: { integerValue: "3" } };
+  const token = await makeToken();
+  const b = await call("POST", "/borrow", { token, body: { bookId: "the-bfg" } });
+  assert.equal(b.status, 200);
+  assert.equal(db.docs["loans/user1234abcd_the-bfg"].status.stringValue, "active");
+  assert.equal((await call("POST", "/return", { token, body: { bookId: "the-bfg" } })).status, 200);
+});
+
+test("a refusal from Firestore says which step failed", async () => {
+  db.denyAll = true;
+  const r = await call("POST", "/borrow", { token: await makeToken(), body: { bookId: "b1" } });
+  assert.equal(r.status, 403);
+  assert.match(r.body.detail, /begin transaction: 403/);
 });
 
 test("a busy transaction is retried", async () => {

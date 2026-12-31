@@ -334,7 +334,7 @@ async function callGateway(action, bookId) {
     throw { code: "gateway", message: "Cannot reach the gateway. Check your internet and try again." };
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw { code: "gateway", message: data.error || ("Gateway error " + res.status) };
+  if (!res.ok) throw { code: "gateway", message: (data.error || ("Gateway error " + res.status)) + (data.detail ? "  [" + data.detail + "]" : "") };
   return data;
 }
 
