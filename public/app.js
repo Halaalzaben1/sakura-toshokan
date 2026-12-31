@@ -3,6 +3,7 @@
 // Borrow and return now go through the Cloudflare Worker gateway (login check, input check,
 // rate limit, logging). The Worker uses the user's own token, so the Firestore rules still decide.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+import { getPerformance } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-performance.js";
 import {
   getAuth, onAuthStateChanged, createUserWithEmailAndPassword,
   signInWithEmailAndPassword, signOut
@@ -16,6 +17,7 @@ import { firebaseConfig } from "./firebase-config.js";
 import { GATEWAY_URL } from "./gateway-config.js";
 
 const app = initializeApp(firebaseConfig);
+getPerformance(app);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
