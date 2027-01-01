@@ -51,6 +51,8 @@ before(async () => {
       db.commits.push(body);
       if (db.abortOnce) { db.abortOnce = false; return new Response(JSON.stringify({ error: { status: "ABORTED" } }), { status: 409 }); }
       if (db.changeBeforeCommit) { const f = db.changeBeforeCommit; db.changeBeforeCommit = null; f(); }
+      if (db.rulesDenyAlways) return new Response(JSON.stringify({ error: { status: "PERMISSION_DENIED", message: "Missing or insufficient permissions." } }), { status: 403 });
+      if (db.rulesDenyCommit) { const f = db.rulesDenyCommit; db.rulesDenyCommit = null; if (f !== true) f(); return new Response(JSON.stringify({ error: { status: "PERMISSION_DENIED", message: "Missing or insufficient permissions." } }), { status: 403 }); }
       // check every precondition first, then apply all writes (all or nothing)
       for (const w of body.writes) {
         const id = w.update.name.split("/documents/")[1];
@@ -242,4 +244,26 @@ test("activity feed is admin only and shows blocked requests", async () => {
 test("if KV is broken the gateway still works", async () => {
   kv = { async get() { throw new Error("kv down"); }, async put() { throw new Error("kv down"); }, async list() { throw new Error("kv down"); } };
   assert.equal((await call("POST", "/borrow", { token: await makeToken(), body: { bookId: "b1" } })).status, 200);
+});
+
+test("real race: the rules refuse the loser's stale save (403), the loser is told there is no copy", async () => {
+  db.docs["books/b1"].availableCopies = { integerValue: "1" };
+  const token = await makeToken();
+  db.rulesDenyCommit = () => {               // the winner took the last copy; our stale write now breaks the rules
+    db.docs["books/b1"].availableCopies = { integerValue: "0" };
+    db.times["books/b1"] = "t99";
+  };
+  const r = await call("POST", "/borrow", { token, body: { bookId: "b1" } });
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /no copies/);
+  assert.equal(db.docs["loans/user1234abcd_b1"], undefined);
+});
+
+test("a real refusal by the rules (nothing changed) is still reported as 403, after one more look", async () => {
+  const token = await makeToken();
+  db.rulesDenyAlways = true;
+  const r = await call("POST", "/borrow", { token, body: { bookId: "b1" } });
+  assert.equal(r.status, 403);
+  assert.match(r.body.error, /security rules/);
+  assert.equal(db.commits.length, 2);                           // one try plus one more look, then it stops
 });

@@ -165,6 +165,7 @@ async function runTransfer(env, token, uid, bookId, action) {
   const loanId = uid + "_" + bookId;
   const loanPath = "/loans/" + loanId;
 
+  let rereadAfterDenied = false;
   for (let attempt = 0; attempt < 3; attempt++) {
     const bookRes = await call(bookPath);
     if (bookRes.status === 404) throw new FsError(404, "That book no longer exists");
@@ -232,6 +233,11 @@ async function runTransfer(env, token, uid, bookId, action) {
     const code = commit.data && commit.data.error && commit.data.error.status;
     const changedMeanwhile = commit.status === 409 || code === "FAILED_PRECONDITION" || code === "ABORTED" || code === "ALREADY_EXISTS";
     if (changedMeanwhile && attempt < 2) continue;   // someone else changed it first: read again
+    // The rules look at the book as it is NOW. If someone else just took the last copy, our stale save is
+    // refused with 403 before the precondition is even checked. Read once more: if the book changed, the
+    // person gets the honest answer (no copies), and if nothing changed the 403 is real and is reported.
+    const deniedMaybeRace = commit.status === 403 || code === "PERMISSION_DENIED";
+    if (deniedMaybeRace && !rereadAfterDenied && attempt < 2) { rereadAfterDenied = true; continue; }
     throw mapFsFailure(commit.status, commit.data, "save " + action);
   }
   throw new FsError(409, "The book was busy. Please try again");
