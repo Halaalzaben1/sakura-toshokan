@@ -1,0 +1,9 @@
+Sakura Toshokan benchmark   2027-01-01T14:12:30.246Z
+Book: the-bfg   measured rounds per way: 20   (times in milliseconds; one round = borrow + return)
+
+way                                borrow   return  round avg round med      p95  slowest
+direct to Firestore                   288      295        583       572      674      674
+through the Cloudflare Worker         795      799       1593      1597     1851     1851
+
+Extra time of the Worker per round: 1011 ms (2.7x)
+The Worker part waited 6.6 s between calls on purpose (rate limit 10 requests per minute); that waiting is not counted above.
